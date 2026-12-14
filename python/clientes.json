@@ -1,0 +1,63 @@
+{
+  "_nota": "Datos 100% ficticios para la demo. Los vencimientos se expresan como 'vence_en_dias' (días desde hoy; negativo = ya vencido) para que la demo funcione siempre. También se admite una fecha fija: \"vencimiento\": \"2026-10-15\". En producción esto vendría de la base de datos / API del banco.",
+  "clientes": [
+    {
+      "dni": "30123456",
+      "pin": "1234",
+      "nombre": "María Fernández",
+      "productos": [
+        {
+          "nombre": "préstamo personal",
+          "tipo": "prestamo",
+          "alias": ["personal"],
+          "cuota_actual": 11,
+          "cuotas_total": 24,
+          "monto_proximo": 85400.50,
+          "vence_en_dias": 8,
+          "saldo_total": 1195607.00
+        },
+        {
+          "nombre": "tarjeta Visa",
+          "tipo": "tarjeta",
+          "alias": ["visa"],
+          "monto_proximo": 32000.00,
+          "vence_en_dias": 13,
+          "saldo_total": 148250.00
+        }
+      ]
+    },
+    {
+      "dni": "27456789",
+      "pin": "4321",
+      "nombre": "Carlos Gómez",
+      "productos": [
+        {
+          "nombre": "préstamo hipotecario",
+          "tipo": "prestamo",
+          "alias": ["hipotecario", "hipoteca", "casa"],
+          "cuota_actual": 45,
+          "cuotas_total": 120,
+          "monto_proximo": 210300.00,
+          "vence_en_dias": 3,
+          "saldo_total": 15982800.00
+        },
+        {
+          "nombre": "préstamo prendario",
+          "tipo": "prestamo",
+          "alias": ["prendario", "prenda", "auto"],
+          "cuota_actual": 30,
+          "cuotas_total": 48,
+          "monto_proximo": 54900.00,
+          "vence_en_dias": -6,
+          "saldo_total": 1043100.00
+        }
+      ]
+    },
+    {
+      "dni": "35987654",
+      "pin": "2580",
+      "nombre": "Lucía Ramírez",
+      "productos": []
+    }
+  ]
+}

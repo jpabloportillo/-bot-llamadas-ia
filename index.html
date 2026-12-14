@@ -1,0 +1,106 @@
+<!DOCTYPE html>
+<html lang="es">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Asistente de voz bancario</title>
+<meta name="claude:search" content="Demo web de un asistente de voz de atención telefónica para un banco ficticio. Se toca Llamar, se habla o se escribe, y el asistente responde deudas, cuotas y vencimientos de tres clientes de prueba, con voz en español. Panel con la conversación, los datos de prueba y un esquema de cómo funciona. También conocido como bot de llamadas, IVR conversacional o contestador inteligente.">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=IBM+Plex+Mono:wght@400;500&family=IBM+Plex+Sans:wght@400;500;600&display=swap">
+<link rel="stylesheet" href="css/estilos.css">
+</head>
+<body>
+<div class="pagina">
+
+  <header class="cabecera">
+    <p class="etiqueta">Demo · banco y datos ficticios</p>
+    <h1>Asistente de voz para atención bancaria</h1>
+    <p class="bajada">Tocá <strong>Llamar</strong>, identificate con uno de los clientes de prueba y consultale a Sofía por deudas, cuotas y vencimientos. Podés hablarle o escribirle.</p>
+  </header>
+
+  <main class="grilla">
+
+    <section class="llamada" aria-labelledby="t-llamada">
+      <h2 id="t-llamada" class="solo-lectores">Llamada</h2>
+
+      <div class="barra">
+        <span id="estado" class="pastilla" data-estado="libre">Sin llamada</span>
+        <button id="btn-llamar" class="boton primario" type="button">Llamar</button>
+      </div>
+
+      <div class="conversacion">
+        <div id="vacio" class="vacio">
+          <p>Todavía no hay una llamada.</p>
+          <p>Al llamar, Sofía te pide el documento y la clave de un cliente de prueba (están en la columna de al lado) y después responde lo que le preguntes.</p>
+        </div>
+        <ol id="transcripcion" class="transcripcion" role="log" aria-live="polite" aria-label="Conversación"></ol>
+        <p id="parcial" class="parcial" hidden></p>
+      </div>
+
+      <form id="form-texto" class="entrada" autocomplete="off">
+        <label for="texto" class="solo-lectores">Tu mensaje</label>
+        <input id="texto" name="texto" type="text" placeholder="Escribí acá y presioná Enter" enterkeyhint="send">
+        <button class="boton" type="submit">Enviar</button>
+      </form>
+
+      <p id="aviso" class="aviso" role="status" hidden></p>
+
+      <div class="opciones">
+        <fieldset class="modo">
+          <legend>Cómo le respondés</legend>
+          <label><input type="radio" name="modo" value="voz" id="modo-voz"> Hablando</label>
+          <label><input type="radio" name="modo" value="texto" id="modo-texto"> Escribiendo</label>
+        </fieldset>
+        <div class="voz-bot">
+          <label class="interruptor"><input type="checkbox" id="chk-sonido" checked> Sofía habla</label>
+          <label for="sel-voz" class="solo-lectores">Voz de Sofía</label>
+          <select id="sel-voz" aria-label="Voz de Sofía"></select>
+        </div>
+      </div>
+    </section>
+
+    <aside class="lateral">
+
+      <section class="tarjeta" aria-labelledby="t-clientes">
+        <h2 id="t-clientes">Clientes de prueba</h2>
+        <p class="nota">Tocá un dato para ponerlo en el cuadro de texto, o decilo dígito por dígito.</p>
+        <ul id="clientes" class="clientes"></ul>
+      </section>
+
+      <section class="tarjeta" aria-labelledby="t-frases">
+        <h2 id="t-frases">Probá decir</h2>
+        <div class="frases" id="frases">
+          <button type="button" class="frase" data-frase="¿Cuánto debo en total?">¿Cuánto debo en total?</button>
+          <button type="button" class="frase" data-frase="¿Cuándo vence mi próxima cuota?">¿Cuándo vence mi próxima cuota?</button>
+          <button type="button" class="frase" data-frase="¿Tengo algo vencido?">¿Tengo algo vencido?</button>
+          <button type="button" class="frase" data-frase="¿Cuánto debo de la tarjeta?">¿Cuánto debo de la tarjeta?</button>
+          <button type="button" class="frase" data-frase="Dame el detalle">Dame el detalle</button>
+          <button type="button" class="frase" data-frase="¿Cómo puedo pagar?">¿Cómo puedo pagar?</button>
+          <button type="button" class="frase" data-frase="Quiero hablar con un operador">Quiero hablar con un operador</button>
+          <button type="button" class="frase" data-frase="Eso sería todo, gracias">Eso sería todo, gracias</button>
+        </div>
+      </section>
+
+      <section class="tarjeta" aria-labelledby="t-como">
+        <h2 id="t-como">Cómo funciona</h2>
+        <ol class="pasos">
+          <li><span class="paso-n">1</span><div><strong>Micrófono</strong><span>El navegador capta tu voz.</span></div></li>
+          <li><span class="paso-n">2</span><div><strong>Voz a texto</strong><span>Web Speech API, en español rioplatense.</span></div></li>
+          <li><span class="paso-n">3</span><div><strong>Cerebro</strong><span>Reglas y datos del cliente, en <code>js/cerebro.js</code>. Es la misma lógica que <code>python/cerebro.py</code>.</span></div></li>
+          <li><span class="paso-n">4</span><div><strong>Texto a voz</strong><span>Sofía responde hablando, con los montos dichos en letras.</span></div></li>
+        </ol>
+      </section>
+
+    </aside>
+  </main>
+
+  <footer class="pie">
+    <p>Banco, clientes y montos son inventados. No digas ni escribas datos reales. El reconocimiento de voz lo hace el navegador y, según cuál uses, el audio puede viajar al servicio de voz de su fabricante. Funciona mejor en Chrome o Edge.</p>
+  </footer>
+
+</div>
+<script src="js/cerebro.js"></script>
+<script src="js/app.js"></script>
+</body>
+</html>

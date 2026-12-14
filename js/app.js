@@ -1,0 +1,421 @@
+/*
+ * app.js — "Oídos y boca" de la versión web: micrófono (Web Speech API), voz del
+ * navegador y pantalla. La lógica de la conversación vive en cerebro.js.
+ */
+(() => {
+  'use strict';
+
+  const C = Cerebro;
+  const $ = (id) => document.getElementById(id);
+  const el = {
+    estado: $('estado'), llamar: $('btn-llamar'), vacio: $('vacio'), transcripcion: $('transcripcion'),
+    parcial: $('parcial'), conversacion: document.querySelector('.conversacion'),
+    form: $('form-texto'), texto: $('texto'), aviso: $('aviso'),
+    modoVoz: $('modo-voz'), modoTexto: $('modo-texto'), sonido: $('chk-sonido'), selVoz: $('sel-voz'),
+    clientes: $('clientes'), frases: $('frases'),
+  };
+
+  const Reconocimiento = window.SpeechRecognition || window.webkitSpeechRecognition;
+  const HAY_VOZ_SALIDA = 'speechSynthesis' in window && 'SpeechSynthesisUtterance' in window;
+
+  let bot = null;
+  let llamadaId = 0;
+  let enLlamada = false;
+  let modoVoz = Boolean(Reconocimiento);
+  let esperando = null;      // { token, resolver } mientras el bot espera algo del cliente
+  let reconocedor = null;    // reconocimiento de voz en curso
+  let colaTexto = [];        // mensajes escritos mientras Sofía hablaba
+  let hablaId = 0;
+  let vozElegida = null;
+  let vozFalla = false;      // el navegador no llegó a reproducir la voz
+
+  const pausa = (ms) => new Promise((r) => setTimeout(r, ms));
+
+  // ------------------------------------------------------------------ pantalla
+  function setEstado(clave, texto) {
+    el.estado.dataset.estado = clave;
+    el.estado.textContent = texto;
+  }
+
+  function mostrarAviso(texto) {
+    el.aviso.textContent = texto || '';
+    el.aviso.hidden = !texto;
+  }
+
+  function bajarConversacion() {
+    el.conversacion.scrollTop = el.conversacion.scrollHeight;
+  }
+
+  function agregar(rol, texto, extra) {
+    el.vacio.hidden = true;
+    const li = document.createElement('li');
+    li.className = `msg ${rol}${extra ? ` ${extra}` : ''}`;
+    if (rol !== 'sistema') {
+      const quien = document.createElement('span');
+      quien.className = 'quien';
+      quien.textContent = rol === 'bot' ? C.NOMBRE_BOT : 'Vos';
+      li.appendChild(quien);
+    }
+    const cuerpo = document.createElement('span');
+    cuerpo.className = 'texto';
+    cuerpo.textContent = texto;
+    li.appendChild(cuerpo);
+    el.transcripcion.appendChild(li);
+    bajarConversacion();
+  }
+
+  function limpiarConversacion() {
+    el.transcripcion.textContent = '';
+    el.vacio.hidden = true;
+    mostrarParcial('');
+  }
+
+  function mostrarParcial(texto) {
+    const enmascarar = bot && bot.estado === C.Estado.ESPERANDO_PIN;
+    el.parcial.textContent = texto ? (enmascarar ? '••••' : texto) : '';
+    el.parcial.hidden = !texto;
+    bajarConversacion();
+  }
+
+  function actualizarCampo() {
+    const estado = bot ? bot.estado : null;
+    const esClave = estado === C.Estado.ESPERANDO_PIN;
+    el.texto.type = esClave ? 'password' : 'text';
+    el.texto.setAttribute('inputmode', estado === C.Estado.ESPERANDO_DNI || esClave ? 'numeric' : 'text');
+    el.texto.placeholder = !enLlamada ? 'Tocá Llamar para empezar'
+      : estado === C.Estado.ESPERANDO_DNI ? 'Escribí el documento (8 dígitos)'
+        : esClave ? 'Escribí la clave (4 dígitos)'
+          : 'Escribí tu consulta y presioná Enter';
+  }
+
+  function actualizarBoton() {
+    el.llamar.textContent = enLlamada ? 'Colgar' : 'Llamar';
+    el.llamar.classList.toggle('colgar', enLlamada);
+    el.llamar.classList.toggle('primario', !enLlamada);
+    actualizarCampo();
+  }
+
+  // ------------------------------------------------------------------ voz del bot
+  function cargarVoces() {
+    if (!HAY_VOZ_SALIDA) return;
+    const rank = (v) => {
+      const i = ['es-ar', 'es-mx', 'es-us', 'es-419', 'es-es'].indexOf(v.lang.toLowerCase().replace('_', '-'));
+      return i === -1 ? 9 : i;
+    };
+    const voces = speechSynthesis.getVoices().filter((v) => /^es/i.test(v.lang)).sort((a, b) => rank(a) - rank(b));
+    const previa = el.selVoz.value;
+    el.selVoz.textContent = '';
+    if (!voces.length) {
+      const op = document.createElement('option');
+      op.textContent = 'Voz por defecto';
+      el.selVoz.appendChild(op);
+      vozElegida = null;
+      return;
+    }
+    voces.forEach((v, i) => {
+      const op = document.createElement('option');
+      op.value = String(i);
+      op.textContent = `${v.name} (${v.lang})`;
+      el.selVoz.appendChild(op);
+    });
+    el.selVoz.value = previa && voces[Number(previa)] ? previa : '0';
+    vozElegida = voces[Number(el.selVoz.value)];
+    el.selVoz.onchange = () => { vozElegida = voces[Number(el.selVoz.value)] || null; };
+  }
+
+  /** Dice el texto frase por frase (evita cortes en frases largas) y resuelve al terminar. */
+  function hablar(texto) {
+    if (!HAY_VOZ_SALIDA || !el.sonido.checked || vozFalla) return Promise.resolve();
+    const miId = ++hablaId;
+    const cola = texto.split(/(?<=[.!?])\s+/).filter(Boolean);
+    speechSynthesis.cancel();
+    return new Promise((resolve) => {
+      const siguiente = () => {
+        if (miId !== hablaId || !cola.length) { resolve(); return; }
+        const u = new SpeechSynthesisUtterance(cola.shift());
+        u.lang = vozElegida ? vozElegida.lang : 'es-AR';
+        if (vozElegida) u.voice = vozElegida;
+        u.rate = 1.02;
+        let empezo = false;
+        let hecho = false;
+        let relojFin = null;
+        const fin = () => {
+          if (hecho) return;
+          hecho = true;
+          clearTimeout(relojInicio);
+          clearTimeout(relojFin);
+          siguiente();
+        };
+        // Si el navegador no empieza a hablar (bloqueado o sin voz), seguimos sin esperar.
+        const relojInicio = setTimeout(() => {
+          if (empezo) return;
+          vozFalla = true;
+          mostrarAviso('Este navegador no reprodujo la voz de Sofía, así que sigo solo con texto. Revisá el volumen y las voces instaladas, y volvé a tildar «Sofía habla».');
+          fin();
+        }, 2500);
+        u.onstart = () => { empezo = true; relojFin = setTimeout(fin, 2000 + u.text.length * 110); };
+        u.onend = fin;
+        u.onerror = fin;
+        speechSynthesis.speak(u);
+      };
+      siguiente();
+    });
+  }
+
+  function callarBot() {
+    hablaId += 1;
+    if (HAY_VOZ_SALIDA) speechSynthesis.cancel();
+  }
+
+  // ------------------------------------------------------------------ oído del bot
+  function escucharUnaVez() {
+    return new Promise((resolve) => {
+      let final = '';
+      let error = null;
+      let rec;
+      try {
+        rec = new Reconocimiento();
+      } catch (e) {
+        resolve({ texto: '', error: 'start-failed' });
+        return;
+      }
+      reconocedor = rec;
+      rec.lang = 'es-AR';
+      rec.interimResults = true;
+      rec.continuous = false;
+      rec.maxAlternatives = 1;
+      rec.onresult = (e) => {
+        let parcial = '';
+        for (let i = e.resultIndex; i < e.results.length; i += 1) {
+          const r = e.results[i];
+          if (r.isFinal) final += r[0].transcript; else parcial += r[0].transcript;
+        }
+        mostrarParcial((final + parcial).trim());
+      };
+      rec.onerror = (e) => { error = e.error; };
+      rec.onend = () => {
+        if (reconocedor === rec) reconocedor = null;
+        mostrarParcial('');
+        resolve({ texto: final.trim(), error });
+      };
+      try {
+        rec.start();
+      } catch (e) {
+        resolve({ texto: '', error: 'start-failed' });
+      }
+    });
+  }
+
+  function cortarEscucha() {
+    if (reconocedor) {
+      try { reconocedor.abort(); } catch (e) { /* ya estaba detenido */ }
+    }
+  }
+
+  /** Espera lo próximo que diga o escriba el cliente. */
+  function esperarEntrada() {
+    return new Promise((resolve) => {
+      if (colaTexto.length) { resolve({ texto: colaTexto.shift(), error: null }); return; }
+      const token = {};
+      esperando = {
+        token,
+        resolver: (valor) => {
+          if (esperando && esperando.token === token) { esperando = null; resolve(valor); }
+        },
+      };
+      if (modoVoz && Reconocimiento) {
+        setEstado('escuchando', 'Te escucho');
+        escucharUnaVez().then((res) => { if (esperando && esperando.token === token) esperando.resolver(res); });
+      } else {
+        setEstado('escuchando', 'Esperando tu mensaje');
+      }
+    });
+  }
+
+  // ------------------------------------------------------------------ la llamada
+  async function decir(respuesta) {
+    agregar('bot', respuesta.texto);
+    actualizarCampo();
+    setEstado('hablando', 'Sofía está hablando');
+    await hablar(respuesta.texto);
+  }
+
+  function pasarATexto(motivo) {
+    modoVoz = false;
+    el.modoTexto.checked = true;
+    mostrarAviso(motivo);
+  }
+
+  async function llamar() {
+    if (enLlamada) return;
+    const id = ++llamadaId;
+    enLlamada = true;
+    colaTexto = [];
+    mostrarAviso('');
+    bot = C.crearBot();
+    limpiarConversacion();
+    actualizarBoton();
+
+    let r = bot.saludo();
+    agregar('bot', r.texto);
+    actualizarCampo();
+    setEstado('hablando', 'Sofía está hablando');
+    await hablar(r.texto);
+
+    while (enLlamada && id === llamadaId && !r.fin) {
+      const estadoAntes = bot.estado;
+      const entrada = await esperarEntrada();
+      if (id !== llamadaId) return;
+
+      if (!entrada.texto) {
+        if (entrada.error === 'aborted') { await pausa(150); continue; }
+        if (entrada.error === 'not-allowed' || entrada.error === 'service-not-allowed') {
+          pasarATexto('El navegador no dio acceso al micrófono, así que seguimos por escrito. Si querés hablar, permití el micrófono para esta página y elegí «Hablando».');
+          continue;
+        }
+        if (entrada.error === 'audio-capture') {
+          pasarATexto('No encontré un micrófono conectado. Seguí escribiendo.');
+          continue;
+        }
+        if (entrada.error === 'network') {
+          pasarATexto('El reconocimiento de voz necesita conexión a internet. Seguí escribiendo.');
+          continue;
+        }
+        if (entrada.error === 'start-failed') {
+          pasarATexto('No pude iniciar el reconocimiento de voz en este navegador. Seguí escribiendo.');
+          continue;
+        }
+        r = bot.noSeEscucho();
+        await decir(r);
+        continue;
+      }
+
+      agregar('cliente', estadoAntes === C.Estado.ESPERANDO_PIN ? '••••' : entrada.texto);
+      r = bot.responder(entrada.texto);
+      await decir(r);
+    }
+
+    if (id !== llamadaId) return;
+    enLlamada = false;
+    if (r.transferir) {
+      setEstado('transferida', 'Transferida a un operador (simulado)');
+      agregar('sistema', 'La llamada se transfiere a un operador humano (simulado).', 'alerta');
+    } else {
+      setEstado('fin', 'Llamada finalizada');
+      agregar('sistema', 'Llamada finalizada.');
+    }
+    actualizarBoton();
+  }
+
+  function colgar() {
+    if (!enLlamada) return;
+    llamadaId += 1;
+    enLlamada = false;
+    callarBot();
+    cortarEscucha();
+    if (esperando) esperando.resolver({ texto: '', error: 'aborted' });
+    colaTexto = [];
+    mostrarParcial('');
+    setEstado('libre', 'Sin llamada');
+    agregar('sistema', 'Colgaste la llamada.');
+    actualizarBoton();
+  }
+
+  function enviarTexto(crudo) {
+    const texto = crudo.trim();
+    if (!texto) return;
+    if (!enLlamada) { mostrarAviso('Primero tocá «Llamar» para empezar la llamada.'); return; }
+    mostrarAviso('');
+    if (esperando) {
+      cortarEscucha();
+      esperando.resolver({ texto, error: null });
+    } else {
+      callarBot();           // el cliente interrumpe a Sofía
+      colaTexto.push(texto);
+    }
+  }
+
+  // ------------------------------------------------------------------ eventos
+  el.llamar.addEventListener('click', () => (enLlamada ? colgar() : llamar()));
+
+  el.form.addEventListener('submit', (e) => {
+    e.preventDefault();
+    const valor = el.texto.value;
+    el.texto.value = '';
+    enviarTexto(valor);
+  });
+
+  el.frases.addEventListener('click', (e) => {
+    const boton = e.target.closest('.frase');
+    if (boton) enviarTexto(boton.dataset.frase);
+  });
+
+  el.sonido.addEventListener('change', () => {
+    if (el.sonido.checked) { vozFalla = false; mostrarAviso(''); } else { callarBot(); }
+  });
+
+  function cambiarModo(voz) {
+    if (voz && !Reconocimiento) return;
+    modoVoz = voz;
+    mostrarAviso('');
+    if (enLlamada && esperando) {
+      cortarEscucha();
+      esperando.resolver({ texto: '', error: 'aborted' });
+    }
+  }
+  el.modoVoz.addEventListener('change', () => cambiarModo(true));
+  el.modoTexto.addEventListener('change', () => cambiarModo(false));
+
+  // ------------------------------------------------------------------ arranque
+  function dibujarClientes() {
+    for (const c of C.CLIENTES_DEMO) {
+      const li = document.createElement('li');
+      li.className = 'cliente-prueba';
+      const nombre = document.createElement('span');
+      nombre.className = 'nombre';
+      nombre.textContent = c.nombre;
+      const resumen = document.createElement('span');
+      resumen.className = 'resumen';
+      resumen.textContent = c.resumen;
+      const datos = document.createElement('div');
+      datos.className = 'datos';
+      [['Documento', c.dni], ['Clave', c.pin]].forEach(([rotulo, valor]) => {
+        const b = document.createElement('button');
+        b.type = 'button';
+        b.className = 'dato';
+        b.title = `Poner ${rotulo.toLowerCase()} en el cuadro de texto`;
+        const small = document.createElement('small');
+        small.textContent = rotulo;
+        b.append(small, document.createTextNode(valor));
+        b.addEventListener('click', () => { el.texto.value = valor; el.texto.focus(); });
+        datos.appendChild(b);
+      });
+      li.append(nombre, resumen, datos);
+      el.clientes.appendChild(li);
+    }
+  }
+
+  function iniciar() {
+    dibujarClientes();
+    if (Reconocimiento) {
+      el.modoVoz.checked = true;
+    } else {
+      el.modoVoz.disabled = true;
+      el.modoTexto.checked = true;
+      mostrarAviso('Este navegador no tiene reconocimiento de voz. Probá con Chrome o Edge para hablarle a Sofía; mientras tanto podés escribirle.');
+    }
+    if (!HAY_VOZ_SALIDA) {
+      el.sonido.checked = false;
+      el.sonido.disabled = true;
+      el.selVoz.disabled = true;
+    } else {
+      cargarVoces();
+      speechSynthesis.addEventListener('voiceschanged', cargarVoces);
+    }
+    el.vacio.hidden = false;
+    setEstado('libre', 'Sin llamada');
+    actualizarBoton();
+  }
+
+  iniciar();
+})();
