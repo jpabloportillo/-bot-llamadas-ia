@@ -1,4 +1,4 @@
-# Asistente de voz para atención bancaria
+# AIvoicebot — asistente de voz para atención bancaria
 
 Bot que atiende llamadas de clientes: **escucha lo que dicen, entiende qué piden y responde hablando**. El caso de ejemplo es el de un banco ficticio: el cliente se identifica y consulta cuánto debe, cuándo vence su próxima cuota y de cuánto es.
 
