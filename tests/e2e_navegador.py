@@ -214,6 +214,27 @@ def main():
         verificar("deuda total con el banco" in textos, "Android: responde la consulta hablada")
         verificar(pa.is_hidden("#btn-hablar"), "al terminar la llamada se esconde el botón de hablar")
 
+        # --- Android: resultados repetidos en formatos distintos y «Terminé de hablar» a mitad de número
+        pa.evaluate("""window.__frases = [
+          {piezas: [[40, 'treinta millones'], [90, '30.123.456']]},
+          {piezas: [[40, 'veinticinco']]},
+          'mil doscientos treinta y cuatro', 'eso sería todo']""")
+        pa.click("#btn-llamar")
+        tocar(pa)                       # «treinta millones» + «30.123.456»: tiene que quedarse con el número válido
+        pa.wait_for_function("document.body.innerText.includes('Ahora decime tu clave')", timeout=15000)
+        verificar(True, "Android: si el navegador repite el número en otro formato, igual lo entiende")
+        tocar(pa)                       # clave a medias («veinticinco») y la persona toca «Terminé de hablar»
+        pa.wait_for_selector("#btn-hablar[data-modo='escuchando']", timeout=5000)
+        pa.wait_for_function("document.getElementById('parcial').textContent.includes('••••')", timeout=5000)  # ya se oyó algo
+        pa.click("#btn-hablar")
+        pa.wait_for_function("document.body.innerText.includes('No llegué a entender la clave')", timeout=8000)
+        verificar(True, "«Terminé de hablar» con la clave a medias hace avanzar la llamada (el bot pide repetirla)")
+        tocar(pa)                       # ahora la clave completa
+        pa.wait_for_function("document.body.innerText.includes('Perfecto, María')", timeout=15000)
+        verificar(True, "después de repetir la clave, la llamada sigue normalmente")
+        pa.click("#btn-llamar")
+        pa.wait_for_selector("#btn-llamar.primario")
+
         # --- Escritorio donde el navegador rechaza el micrófono automático: cambia solo a «tocar para hablar»
         rechaza = navegador.new_context(viewport={"width": 1180, "height": 900})
         rechaza.add_init_script(SIMULADORES + "window.__exigeToque = true;")
