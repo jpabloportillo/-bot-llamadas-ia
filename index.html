@@ -38,6 +38,8 @@
         <p id="parcial" class="parcial" hidden></p>
       </div>
 
+      <button id="btn-hablar" class="boton hablar" type="button" data-modo="oculto" hidden>Tocá para hablar</button>
+
       <form id="form-texto" class="entrada" autocomplete="off">
         <label for="texto" class="solo-lectores">Tu mensaje</label>
         <input id="texto" name="texto" type="text" placeholder="Escribí acá y presioná Enter" enterkeyhint="send">
@@ -52,6 +54,7 @@
           <label><input type="radio" name="modo" value="voz" id="modo-voz"> Hablando</label>
           <label><input type="radio" name="modo" value="texto" id="modo-texto"> Escribiendo</label>
         </fieldset>
+        <label class="interruptor" title="En el celular el navegador exige tocar un botón cada vez que se abre el micrófono"><input type="checkbox" id="chk-toque"> Tocar para hablar</label>
         <div class="voz-bot">
           <label class="interruptor"><input type="checkbox" id="chk-sonido" checked> Sofía habla</label>
           <label for="sel-voz" class="solo-lectores">Voz de Sofía</label>

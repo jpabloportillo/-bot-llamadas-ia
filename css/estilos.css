@@ -116,6 +116,13 @@ code { font-family: var(--fuente-mono); font-size: 0.88em; background: var(--pan
 .msg.sistema.alerta .texto { color: var(--alerta); border-color: var(--alerta); }
 .parcial { align-self: flex-end; max-width: 88%; font-style: italic; color: var(--ink-2); padding: 4px 12px; }
 
+/* Botón para hablar (celulares: el navegador exige un toque para abrir el micrófono) */
+.hablar { width: 100%; min-height: 58px; font-size: 1.05rem; font-weight: 600; background: var(--acento); color: var(--acento-ink); border-color: var(--acento); }
+.hablar:hover { background: var(--acento); filter: brightness(1.08); }
+.hablar[data-modo="escuchando"] { background: var(--alerta); border-color: var(--alerta); color: var(--panel); }
+.hablar[data-modo="espera"] { background: var(--panel-2); border-color: var(--linea); color: var(--ink-2); cursor: default; filter: none; }
+.hablar[hidden] { display: none; }
+
 /* Entrada de texto */
 .entrada { display: flex; gap: 8px; }
 .entrada input { flex: 1; min-width: 0; padding: 9px 12px; border: 1px solid var(--linea); border-radius: 8px; background: var(--panel); min-height: 40px; }

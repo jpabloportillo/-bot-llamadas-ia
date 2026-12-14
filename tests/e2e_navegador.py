@@ -20,10 +20,19 @@ RAIZ = Path(__file__).resolve().parent.parent
 CAPTURAS = Path(sys.argv[1]) if len(sys.argv) > 1 else RAIZ / "tests" / "capturas"
 
 # Voz falsa: dispara onstart/onend enseguida y deja registro de lo que "dijo".
-# Micrófono falso: cada start() entrega la próxima frase de window.__frases (o silencio si no quedan).
+# Micrófono falso: cada start() toma el próximo elemento de window.__frases:
+#   "texto"                       -> una frase que llega enseguida
+#   null                          -> silencio (el motor se cierra sin resultados)
+#   {piezas: [[ms, "texto"], ..], terminaA: ms}  -> resultados que llegan con pausas; el motor se cierra
+#                                  solo en `terminaA` (si no se indica, sigue hasta que la app llame stop())
+# Si no quedan elementos, informa "no-speech". Con window.__exigeToque = true se comporta como Chrome
+# de Android: start() falla con "not-allowed" si no vino de un toque reciente.
 SIMULADORES = """
 window.__dicho = [];
 window.__frases = [];
+window.__inicios = 0;
+window.__ultimoToque = 0;
+document.addEventListener('click', () => { window.__ultimoToque = Date.now(); }, true);
 Object.defineProperty(window, 'speechSynthesis', {configurable: true, value: {
   getVoices: () => [{name: 'Voz de prueba', lang: 'es-AR'}],
   addEventListener: () => {}, cancel: () => {},
@@ -31,17 +40,38 @@ Object.defineProperty(window, 'speechSynthesis', {configurable: true, value: {
 }});
 window.SpeechSynthesisUtterance = function (t) { this.text = t; };
 window.SpeechRecognition = window.webkitSpeechRecognition = function () {
-  this.start = () => {
-    setTimeout(() => {
-      const frase = window.__frases.shift();
-      if (frase === undefined) { this.onerror && this.onerror({error: 'no-speech'}); }
-      else if (frase !== null) {
-        this.onresult && this.onresult({resultIndex: 0, results: [Object.assign([{transcript: frase}], {isFinal: true})]});
-      }
-      this.onend && this.onend();
-    }, 40);
+  const self = this;
+  let vivo = false;
+  let timers = [];
+  const cerrar = () => {
+    if (!vivo) return;
+    vivo = false;
+    timers.forEach(clearTimeout);
+    self.onend && self.onend();
   };
-  this.abort = () => {};
+  this.start = () => {
+    if (window.__exigeToque && Date.now() - window.__ultimoToque > 150) {
+      setTimeout(() => { self.onerror && self.onerror({error: 'not-allowed'}); self.onend && self.onend(); }, 10);
+      return;
+    }
+    vivo = true;
+    window.__inicios += 1;
+    const item = window.__frases.shift();
+    const hechos = [];
+    const emitir = (texto) => {
+      hechos.push(texto);
+      self.onresult && self.onresult({resultIndex: hechos.length - 1,
+        results: hechos.map((t) => Object.assign([{transcript: t}], {isFinal: true}))});
+    };
+    if (item === undefined) { timers.push(setTimeout(() => { self.onerror && self.onerror({error: 'no-speech'}); cerrar(); }, 40)); return; }
+    if (item === null) { timers.push(setTimeout(cerrar, 40)); return; }
+    const piezas = typeof item === 'string' ? [[40, item]] : item.piezas;
+    piezas.forEach(([ms, t]) => timers.push(setTimeout(() => emitir(t), ms)));
+    if (typeof item === 'string' && !self.continuous) timers.push(setTimeout(cerrar, 60));
+    if (typeof item !== 'string' && item.terminaA !== undefined) timers.push(setTimeout(cerrar, item.terminaA));
+  };
+  this.stop = () => { setTimeout(cerrar, 10); };
+  this.abort = () => { cerrar(); };
 };
 """
 
@@ -131,6 +161,73 @@ def main():
         ancho = pm.evaluate("[document.documentElement.scrollWidth, document.documentElement.clientWidth]")
         verificar(ancho[0] <= ancho[1], f"en 390 px de ancho no hay scroll horizontal ({ancho})")
         pm.screenshot(path=str(CAPTURAS / "4_celular.png"), full_page=True)
+
+        # --- Documento dicho de corrido, con una pausa en el medio (escritorio, micrófono automático)
+        page.check("#modo-voz")
+        page.evaluate("""window.__frases = [
+          {piezas: [[40, 'treinta y cinco millones'], [1700, 'novecientos ochenta y siete mil seiscientos cincuenta y cuatro']]},
+          'veinticinco ochenta', 'eso sería todo']""")
+        page.click("#btn-llamar")
+        esperar_fin(page, "Llamada finalizada")
+        textos = " | ".join(m[1] for m in mensajes(page))
+        verificar("Perfecto, Lucía" in textos, "entiende el documento dicho en palabras aunque haya una pausa de 1,7 s en el medio")
+        verificar("2580" not in textos and "veinticinco" not in textos.split("Perfecto")[-1], "la clave dicha en palabras («veinticinco ochenta») no queda a la vista")
+
+        # --- El motor de voz se corta solo en medio del número (pasa en Chrome de Android): la app sigue escuchando
+        page.evaluate("""window.__frases = [
+          {piezas: [[40, 'treinta millones ciento veintitrés mil']], terminaA: 300},
+          'cuatrocientos cincuenta y seis',
+          'uno dos tres cuatro', 'eso sería todo']""")
+        page.click("#btn-llamar")
+        esperar_fin(page, "Llamada finalizada")
+        textos = " | ".join(m[1] for m in mensajes(page))
+        verificar("Perfecto, María" in textos, "si el motor se corta con el número a medias, vuelve a escuchar y lo completa")
+
+        # --- Chrome de Android: el micrófono solo se abre con un toque
+        def tocar(pagina):
+            pagina.wait_for_selector("#btn-hablar[data-modo='listo']", timeout=15000)
+            pagina.click("#btn-hablar")
+
+        android = navegador.new_context(
+            viewport={"width": 390, "height": 800}, is_mobile=True, has_touch=True,
+            user_agent="Mozilla/5.0 (Linux; Android 13; Pixel 7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Mobile Safari/537.36")
+        android.add_init_script(SIMULADORES + "window.__exigeToque = true;")
+        pa = android.new_page()
+        pa.goto(url)
+        pa.wait_for_selector("#clientes .cliente-prueba")
+        verificar(pa.is_checked("#chk-toque"), "en un celular arranca con «Tocar para hablar» activado")
+        pa.evaluate("""window.__frases = [
+          {piezas: [[40, 'treinta millones'], [90, 'treinta millones ciento veintitrés mil'], [140, 'treinta millones ciento veintitrés mil cuatrocientos cincuenta y seis']]},
+          'mil doscientos treinta y cuatro', 'cuánto debo en total', 'eso sería todo']""")
+        pa.click("#btn-llamar")
+        pa.wait_for_selector("#btn-hablar[data-modo='listo']", timeout=15000)
+        verificar(pa.is_visible("#btn-hablar") and pa.inner_text("#btn-hablar") == "Tocá para hablar", "aparece el botón «Tocá para hablar»")
+        verificar(pa.evaluate("window.__inicios") == 0, "el micrófono no se abre solo: espera el toque")
+        pa.screenshot(path=str(CAPTURAS / "5_celular_tocar.png"), full_page=True)
+        tocar(pa)                       # documento (los resultados repetidos de Android se unifican)
+        tocar(pa)                       # clave dicha como «mil doscientos treinta y cuatro»
+        tocar(pa)                       # consulta
+        tocar(pa)                       # cierre
+        esperar_fin(pa, "Llamada finalizada")
+        textos = " | ".join(m[1] for m in mensajes(pa))
+        verificar("Perfecto, María" in textos, "Android: documento y clave en palabras con un toque por respuesta")
+        verificar("deuda total con el banco" in textos, "Android: responde la consulta hablada")
+        verificar(pa.is_hidden("#btn-hablar"), "al terminar la llamada se esconde el botón de hablar")
+
+        # --- Escritorio donde el navegador rechaza el micrófono automático: cambia solo a «tocar para hablar»
+        rechaza = navegador.new_context(viewport={"width": 1180, "height": 900})
+        rechaza.add_init_script(SIMULADORES + "window.__exigeToque = true;")
+        pr = rechaza.new_page()
+        pr.goto(url)
+        pr.wait_for_selector("#clientes .cliente-prueba")
+        verificar(not pr.is_checked("#chk-toque"), "en escritorio arranca con micrófono automático")
+        pr.evaluate("window.__frases = ['treinta millones ciento veintitrés mil cuatrocientos cincuenta y seis', 'mil doscientos treinta y cuatro', 'eso sería todo']")
+        pr.click("#btn-llamar")
+        pr.wait_for_selector("#btn-hablar[data-modo='listo']", timeout=15000)
+        verificar(pr.is_checked("#chk-toque") and "detalle: not-allowed" in pr.inner_text("#aviso"), "si el navegador rechaza el micrófono automático, pasa a «tocar para hablar» y muestra el motivo")
+        tocar(pr); tocar(pr); tocar(pr)
+        esperar_fin(pr, "Llamada finalizada")
+        verificar("Perfecto, María" in " | ".join(m[1] for m in mensajes(pr)), "tras el cambio a tocar para hablar la llamada se completa")
 
         # --- Navegador sin reconocimiento de voz (como Firefox): debe quedar en modo texto
         sin = navegador.new_context(viewport={"width": 1180, "height": 900})

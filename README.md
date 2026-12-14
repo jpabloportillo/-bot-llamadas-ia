@@ -86,7 +86,9 @@ GitHub Pages sirve el sitio por HTTPS, que es lo que el navegador exige para dej
 
 - **Navegador:** el reconocimiento de voz funciona en Chrome y Edge (escritorio y Android). Firefox no lo ofrece y Safari es irregular; en esos casos la demo funciona escribiendo.
 - **Privacidad:** el reconocimiento lo hace el navegador y, en Chrome, el audio se procesa en servidores de Google. Por eso la demo usa datos ficticios y pide no decir datos reales.
-- **Números dichos como palabras compuestas** («treinta millones ciento veintitrés mil…») no se interpretan; se esperan dígitos, sueltos o juntos.
+- **Celulares:** Chrome de Android solo deja abrir el micrófono después de un toque, así que ahí la demo usa el botón **«Tocá para hablar»** (también se puede activar en escritorio con la casilla del mismo nombre). Si algo falla, el aviso en pantalla muestra el código técnico («detalle: …»).
+- **Documento y clave:** se pueden decir dígito por dígito, de corrido («treinta y cinco millones quinientos diecisiete mil trescientos sesenta y seis») o por grupos («treinta y cinco millones, quinientos diez y siete, trescientos sesenta y seis»). Mientras la persona dicta, el bot espera más tiempo antes de darla por terminada.
+- **Lo que no se puede probar sin un teléfono real:** el audio de verdad en Chrome de Android. Los tests simulan el micrófono y la voz; la prueba final hay que hacerla a mano.
 - Las intenciones se detectan con **reglas**. Alcanzan para un dominio acotado; para conversaciones más libres se puede reemplazar `detectarIntenciones` por un modelo de lenguaje y dejar el resto igual.
 - Los datos están dentro del código. En producción vendrían de la API o base del banco, y las claves irían cifradas, con un segundo factor.
 - Sofía no se interrumpe si se le habla mientras responde con voz.

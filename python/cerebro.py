@@ -101,28 +101,141 @@ def normalizar(texto: str) -> str:
     return re.sub(r"\s+", " ", t).strip()
 
 
-_DIGITOS_PALABRA = {"cero": "0", "uno": "1", "una": "1", "un": "1", "dos": "2",
-                    "tres": "3", "cuatro": "4", "cinco": "5", "seis": "6",
-                    "siete": "7", "ocho": "8", "nueve": "9"}
+# --- Números dichos en voz alta -------------------------------------------------
+# Cada palabra de número lleva (valor, rango). El rango ordena los componentes dentro de un
+# grupo de hasta tres cifras: centenas (3) > decenas (2) > unidades, 11-19 y 21-29 (1).
+def _tabla(palabras: dict[str, int], rango: int) -> dict[str, tuple[int, int]]:
+    return {palabra: (valor, rango) for palabra, valor in palabras.items()}
+
+
+_PALABRAS_NUM: dict[str, tuple[int, int]] = {
+    **_tabla({"cero": 0, "uno": 1, "un": 1, "una": 1, "dos": 2, "tres": 3, "cuatro": 4,
+              "cinco": 5, "seis": 6, "siete": 7, "ocho": 8, "nueve": 9, "once": 11,
+              "doce": 12, "trece": 13, "catorce": 14, "quince": 15, "dieciseis": 16,
+              "diecisiete": 17, "dieciocho": 18, "diecinueve": 19, "veintiuno": 21,
+              "veintiun": 21, "veintiuna": 21, "veintidos": 22, "veintitres": 23,
+              "veinticuatro": 24, "veinticinco": 25, "veintiseis": 26,
+              "veintisiete": 27, "veintiocho": 28, "veintinueve": 29}, 1),
+    **_tabla({"diez": 10, "veinte": 20, "treinta": 30, "cuarenta": 40, "cincuenta": 50,
+              "sesenta": 60, "setenta": 70, "ochenta": 80, "noventa": 90}, 2),
+    **_tabla({"cien": 100, "ciento": 100, "doscientos": 200, "doscientas": 200,
+              "trescientos": 300, "trescientas": 300, "cuatrocientos": 400,
+              "cuatrocientas": 400, "quinientos": 500, "quinientas": 500,
+              "seiscientos": 600, "seiscientas": 600, "setecientos": 700,
+              "setecientas": 700, "ochocientos": 800, "ochocientas": 800,
+              "novecientos": 900, "novecientas": 900}, 3),
+}
+_MAGNITUDES = {"mil": 1_000, "millon": 1_000_000, "millones": 1_000_000}
+_MULETILLAS = {"eh", "ehh", "em", "mm", "mmm", "este", "ah"}   # no cortan un número a medias
+
+
+@dataclass
+class _Grupo:
+    """Un tramo del número: 'treinta y cinco' (+ 'millones'), '517' (+ 'mil'), 'tres'..."""
+    valor: int
+    digitos: str
+    numeral: bool                  # vino escrito con cifras ("517") y no con palabras
+    magnitud: int | None = None    # 1_000 o 1_000_000 si le siguió "mil" o "millones"
+    rango: int = 0                 # rango del último componente sumado (solo grupos en palabras)
+
+
+def _corridas(texto: str) -> list[list[str]]:
+    """Tramos consecutivos de palabras que forman números ("treinta y cinco millones ...")."""
+    corridas: list[list[str]] = []
+    actual: list[str] = []
+
+    def cerrar() -> None:
+        while actual and actual[-1] == "y":        # un "y" suelto al final no es del número
+            actual.pop()
+        if actual:
+            corridas.append(list(actual))
+        actual.clear()
+
+    for token in normalizar(texto).split():
+        if token in _MULETILLAS:
+            continue
+        if token.isdigit() or token in _PALABRAS_NUM or token in _MAGNITUDES or (token == "y" and actual):
+            actual.append(token)
+        else:
+            cerrar()
+    cerrar()
+    return corridas
+
+
+def _grupos(corrida: list[str]) -> list[_Grupo]:
+    grupos: list[_Grupo] = []
+    actual: _Grupo | None = None
+    for token in corrida:
+        if token == "y":
+            continue
+        if token.isdigit():
+            if actual is not None:
+                grupos.append(actual)
+                actual = None
+            grupos.append(_Grupo(int(token), token, True))
+        elif token in _MAGNITUDES:
+            magnitud = _MAGNITUDES[token]
+            if actual is not None:
+                actual.magnitud = magnitud
+                grupos.append(actual)
+                actual = None
+            elif grupos and grupos[-1].magnitud is None:
+                grupos[-1].magnitud = magnitud            # "35 millones": el 35 ya estaba cerrado
+            else:
+                grupos.append(_Grupo(1, "1", False, magnitud))   # "mil doscientos": el 1 va implícito
+        else:
+            valor, rango = _PALABRAS_NUM[token]
+            if actual is not None and rango < actual.rango and not (actual.rango == 2 and valor >= 10):
+                actual.valor += valor                      # "quinientos" + "diez" + "y siete" = 517
+                actual.digitos = str(actual.valor)
+                actual.rango = rango
+            else:
+                if actual is not None:
+                    grupos.append(actual)
+                actual = _Grupo(valor, str(valor), False, None, rango)
+    if actual is not None:
+        grupos.append(actual)
+    return grupos
+
+
+def _estructura_valida(grupos: list[_Grupo]) -> bool:
+    """¿Se puede leer como un solo número, con las magnitudes en orden (millones, mil, resto)?"""
+    previo: int | None = None
+    for g in grupos:
+        efectiva = g.magnitud or 1
+        if g.valor >= 1000 or (previo is not None and efectiva >= previo):
+            return False
+        previo = efectiva
+    return True
+
+
+def _candidatos(grupos: list[_Grupo]) -> list[str]:
+    """Lecturas posibles de una corrida, de la más a la menos estricta."""
+    if not grupos:
+        return []
+    candidatos: list[str] = []
+    if any(not g.numeral or g.magnitud for g in grupos) and _estructura_valida(grupos):
+        # Número completo en palabras: "treinta y cinco millones quinientos diecisiete mil ..."
+        candidatos.append(str(sum(g.valor * (g.magnitud or 1) for g in grupos)))
+    # Grupos o dígitos sueltos, uno detrás de otro: "35 517 366", "veinticinco ochenta",
+    # "tres cero uno ...", o un número al que se le olvidó decir "mil".
+    candidatos.append("".join(g.digitos for g in grupos))
+    return candidatos
 
 
 def extraer_numero(texto: str, largos: tuple[int, ...]) -> str | None:
     """
-    Busca una secuencia de dígitos dicha de corrido: "30123456", "30.123.456",
-    "30 123 456" o "tres cero uno dos tres cuatro cinco seis".
-    Devuelve la primera secuencia cuyo largo esté en `largos`.
+    Busca un número dicho de cualquiera de estas formas y lo devuelve como cifras:
+      "30123456", "30.123.456", "30 123 456", "tres cero uno dos tres cuatro cinco seis",
+      "treinta millones ciento veintitrés mil cuatrocientos cincuenta y seis",
+      "treinta y cinco, quinientos diecisiete, trescientos sesenta y seis" (por grupos),
+      "mil doscientos treinta y cuatro" o "veinticinco ochenta" (claves de cuatro cifras).
+    Devuelve la primera lectura cuyo largo esté en `largos`, o None.
     """
-    corrida: list[str] = []
-    for token in normalizar(texto).split() + [""]:   # "" fuerza el cierre final
-        if token.isdigit():
-            corrida.append(token)
-        elif token in _DIGITOS_PALABRA:
-            corrida.append(_DIGITOS_PALABRA[token])
-        else:
-            s = "".join(corrida)
-            if len(s) in largos:
-                return s
-            corrida = []
+    for corrida in _corridas(texto):
+        for candidato in _candidatos(_grupos(corrida)):
+            if len(candidato) in largos:
+                return candidato
     return None
 
 
@@ -284,7 +397,7 @@ class BotLlamadas:
         return self._decir(
             f"{saludo}, te comunicaste con {NOMBRE_BANCO}. Soy {NOMBRE_BOT}, tu asistente virtual. "
             "Para ayudarte, primero necesito identificarte. "
-            "Decime tu número de documento, dígito por dígito.")
+            "Decime tu número de documento. Podés decirlo dígito por dígito o de corrido.")
 
     def no_se_escucho(self) -> Respuesta:
         """Llamar cuando el cliente no dijo nada o no se entendió el audio."""
@@ -326,7 +439,7 @@ class BotLlamadas:
         dni = extraer_numero(t, (7, 8))
         if dni is None:
             return self._fallo_identificacion(
-                "No llegué a entender el número. Decime tu documento, dígito por dígito.")
+                "No llegué a entender el número. Decime tu documento otra vez, sin apuro.")
         self._dni_pendiente = dni
         self.estado = Estado.ESPERANDO_PIN
         return self._decir("Gracias. Ahora decime tu clave de cuatro dígitos.")
@@ -335,7 +448,7 @@ class BotLlamadas:
         pin = extraer_numero(t, (4,))
         if pin is None:
             return self._fallo_identificacion(
-                "No llegué a entender la clave. Decime los cuatro dígitos, uno por uno.",
+                "No llegué a entender la clave. Decime los cuatro dígitos otra vez, sin apuro.",
                 volver_a_dni=False)
         cliente = self.clientes.get(self._dni_pendiente or "")
         if cliente and hmac.compare_digest(cliente.pin, pin):
@@ -347,7 +460,7 @@ class BotLlamadas:
                 "cuánto debés en total, cuándo vence tu próxima cuota, o el detalle de tus productos.")
         # No se revela si falló el DNI o la clave.
         return self._fallo_identificacion(
-            "No pude validar tus datos. Probemos de nuevo. Decime tu número de documento, dígito por dígito.")
+            "No pude validar tus datos. Probemos de nuevo. Decime tu número de documento.")
 
     def _fallo_identificacion(self, mensaje: str, volver_a_dni: bool = True) -> Respuesta:
         self._intentos_id += 1

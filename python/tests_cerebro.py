@@ -4,7 +4,7 @@ from datetime import date
 from pathlib import Path
 
 from cerebro import (BotLlamadas, Estado, cargar_clientes, extraer_numero,
-                     fecha_a_voz, monto_a_voz)
+                     fecha_a_voz, monto_a_voz, numero_a_letras)
 
 HOY = date(2026, 10, 7)
 CLIENTES = cargar_clientes(Path(__file__).with_name("clientes.json"), hoy=HOY)
@@ -45,8 +45,45 @@ class TestUtilidades(unittest.TestCase):
         self.assertEqual(extraer_numero("30 123 456 gracias", (7, 8)), "30123456")
         self.assertEqual(extraer_numero("tres cero uno dos tres cuatro cinco seis", (7, 8)), "30123456")
         self.assertEqual(extraer_numero("uno dos tres cuatro", (4,)), "1234")
+        self.assertEqual(extraer_numero("eh... mi dni es, este, 30 123 456", (7, 8)), "30123456")
         self.assertIsNone(extraer_numero("no me acuerdo", (4,)))
         self.assertIsNone(extraer_numero("12345", (4,)))
+
+    def test_extraer_numero_en_palabras(self):
+        casos = [
+            ("treinta y cinco millones quinientos diecisiete mil trescientos sesenta y seis", (7, 8), "35517366"),
+            ("treinta millones ciento veintitrés mil cuatrocientos cincuenta y seis", (7, 8), "30123456"),
+            ("veintisiete millones cuatrocientos cincuenta y seis mil setecientos ochenta y nueve", (7, 8), "27456789"),
+            # por grupos, sin decir "mil" (así lo dicta la gente)
+            ("treinta y cinco millones, quinientos diez y siete, trescientos sesenta y seis", (7, 8), "35517366"),
+            ("treinta y cinco, quinientos diecisiete, trescientos sesenta y seis", (7, 8), "35517366"),
+            ("35 millones 517 mil 366", (7, 8), "35517366"),
+            ("treinta y cinco millones eh quinientos diecisiete mil trescientos sesenta y seis", (7, 8), "35517366"),
+            # claves de cuatro cifras
+            ("mil doscientos treinta y cuatro", (4,), "1234"),
+            ("dos mil quinientos ochenta", (4,), "2580"),
+            ("veinticinco ochenta", (4,), "2580"),
+            ("doce treinta y cuatro", (4,), "1234"),
+            ("cuatro tres dos uno", (4,), "4321"),
+            # un documento de siete cifras
+            ("cinco millones cien mil doscientos tres", (7, 8), "5100203"),
+        ]
+        for frase, largos, esperado in casos:
+            self.assertEqual(extraer_numero(frase, largos), esperado, frase)
+
+    def test_ida_y_vuelta_numero_a_letras(self):
+        """Cualquier número escrito en letras tiene que volver a leerse igual."""
+        import random
+        azar = random.Random(7)
+        for _ in range(1500):
+            n = azar.randint(1_000_000, 99_999_999)
+            self.assertEqual(extraer_numero(numero_a_letras(n), (7, 8)), str(n), numero_a_letras(n))
+        for n in range(1000, 10000):
+            self.assertEqual(extraer_numero(numero_a_letras(n), (4,)), str(n), numero_a_letras(n))
+
+    def test_extraer_numero_rechaza_lo_que_no_es(self):
+        for frase in ("treinta y cinco", "mil gracias por todo", "quinientos diecisiete", "no sé cuál es"):
+            self.assertIsNone(extraer_numero(frase, (7, 8)), frase)
 
     def test_fecha_a_voz(self):
         self.assertEqual(fecha_a_voz(date(2026, 10, 15), HOY), "el 15 de octubre")
@@ -58,7 +95,7 @@ class TestIdentificacion(unittest.TestCase):
         bot = nuevo_bot()
         saludo = bot.saludo().texto
         self.assertIn("Banco Andino", saludo)
-        r = bot.responder("treinta... 3 0 1 2 3 4 5 6")
+        r = bot.responder("eh... 3 0 1 2 3 4 5 6")
         self.assertEqual(bot.estado, Estado.ESPERANDO_PIN)
         r = bot.responder("uno dos tres cuatro")
         self.assertEqual(bot.estado, Estado.AUTENTICADO)
