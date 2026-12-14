@@ -3,7 +3,7 @@ const test = require('node:test');
 const assert = require('node:assert/strict');
 const Cerebro = require('../js/cerebro.js');
 
-const { Estado, extraerNumero, fechaAVoz, montoAVoz } = Cerebro;
+const { Estado, extraerNumero, analizarNumero, numeroALetras, fechaAVoz, montoAVoz } = Cerebro;
 const HOY = Cerebro.fechaISO('2026-10-07');
 
 const nuevoBot = () => Cerebro.crearBot(HOY);
@@ -42,6 +42,56 @@ test('extraer número', () => {
   assert.equal(extraerNumero('12345', [4]), null);
 });
 
+test('extraer número en palabras, por grupos y con cifras', () => {
+  const casos = [
+    ['treinta y cinco millones quinientos diecisiete mil trescientos sesenta y seis', [7, 8], '35517366'],
+    ['treinta millones ciento veintitrés mil cuatrocientos cincuenta y seis', [7, 8], '30123456'],
+    ['veintisiete millones cuatrocientos cincuenta y seis mil setecientos ochenta y nueve', [7, 8], '27456789'],
+    // por grupos, sin decir "mil" (así lo dicta la gente)
+    ['treinta y cinco millones, quinientos diez y siete, trescientos sesenta y seis', [7, 8], '35517366'],
+    ['treinta y cinco, quinientos diecisiete, trescientos sesenta y seis', [7, 8], '35517366'],
+    ['35 millones 517 mil 366', [7, 8], '35517366'],
+    ['treinta y cinco millones eh quinientos diecisiete mil trescientos sesenta y seis', [7, 8], '35517366'],
+    ['eh... mi dni es, este, 30 123 456', [7, 8], '30123456'],
+    // claves de cuatro cifras
+    ['mil doscientos treinta y cuatro', [4], '1234'],
+    ['dos mil quinientos ochenta', [4], '2580'],
+    ['veinticinco ochenta', [4], '2580'],
+    ['doce treinta y cuatro', [4], '1234'],
+    ['cuatro tres dos uno', [4], '4321'],
+    // un documento de siete cifras
+    ['cinco millones cien mil doscientos tres', [7, 8], '5100203'],
+  ];
+  for (const [frase, largos, esperado] of casos) assert.equal(extraerNumero(frase, largos), esperado, frase);
+  for (const frase of ['treinta y cinco', 'mil gracias por todo', 'quinientos diecisiete', 'no sé cuál es']) {
+    assert.equal(extraerNumero(frase, [7, 8]), null, frase);
+  }
+});
+
+test('cualquier número escrito en letras vuelve a leerse igual', () => {
+  let semilla = 7;
+  const azar = () => { semilla = (semilla * 1103515245 + 12345) % 2147483648; return semilla / 2147483648; };
+  for (let i = 0; i < 1500; i += 1) {
+    const n = 1000000 + Math.floor(azar() * 98999999);
+    assert.equal(extraerNumero(numeroALetras(n), [7, 8]), String(n), numeroALetras(n));
+  }
+  for (let n = 1000; n < 10000; n += 1) assert.equal(extraerNumero(numeroALetras(n), [4]), String(n), numeroALetras(n));
+});
+
+test('analizar número: detecta si la persona sigue dictando', () => {
+  const dni = [7, 8];
+  assert.deepEqual(analizarNumero('hola', dni), { valor: null, hayNumeros: false, incompleto: false, conPalabras: false });
+  const medio = analizarNumero('treinta y cinco millones', dni);
+  assert.ok(medio.incompleto && medio.conPalabras, 'termina en "millones": falta el resto');
+  assert.ok(analizarNumero('30 123', dni).incompleto, 'faltan cifras');
+  assert.ok(analizarNumero('veinticinco', [4]).incompleto);
+  const cifras = analizarNumero('30 123 456', dni);
+  assert.ok(!cifras.incompleto && !cifras.conPalabras && cifras.valor === '30123456');
+  const palabras = analizarNumero('treinta y cinco millones quinientos diecisiete mil trescientos sesenta y seis', dni);
+  assert.ok(!palabras.incompleto && palabras.conPalabras && palabras.valor === '35517366');
+  assert.ok(analizarNumero('treinta y cinco millones quinientos diecisiete mil', dni).incompleto, 'termina en "mil"');
+});
+
 test('fecha a voz', () => {
   assert.equal(fechaAVoz(Cerebro.fechaISO('2026-10-15'), HOY), 'el 15 de octubre');
   assert.equal(fechaAVoz(Cerebro.fechaISO('2027-01-03'), HOY), 'el 3 de enero de 2027');
@@ -50,7 +100,7 @@ test('fecha a voz', () => {
 test('identificación: flujo correcto', () => {
   const bot = nuevoBot();
   assert.match(bot.saludo().texto, /Banco Andino/);
-  bot.responder('treinta... 3 0 1 2 3 4 5 6');
+  bot.responder('eh... 3 0 1 2 3 4 5 6');
   assert.equal(bot.estado, Estado.ESPERANDO_PIN);
   const r = bot.responder('uno dos tres cuatro');
   assert.equal(bot.estado, Estado.AUTENTICADO);

@@ -114,31 +114,160 @@ const Cerebro = (() => {
     return t.replace(/\s+/g, ' ').trim();
   }
 
-  const DIGITOS_PALABRA = {
-    cero: '0', uno: '1', una: '1', un: '1', dos: '2', tres: '3', cuatro: '4',
-    cinco: '5', seis: '6', siete: '7', ocho: '8', nueve: '9',
-  };
+  // --- Números dichos en voz alta -------------------------------------------------
+  // Cada palabra de número lleva [valor, rango]. El rango ordena los componentes dentro de un
+  // grupo de hasta tres cifras: centenas (3) > decenas (2) > unidades, 11-19 y 21-29 (1).
+  const entradas = (palabras, rango) => Object.entries(palabras).map(([p, v]) => [p, [v, rango]]);
+
+  const PALABRAS_NUM = new Map([
+    ...entradas({
+      cero: 0, uno: 1, un: 1, una: 1, dos: 2, tres: 3, cuatro: 4, cinco: 5, seis: 6, siete: 7,
+      ocho: 8, nueve: 9, once: 11, doce: 12, trece: 13, catorce: 14, quince: 15, dieciseis: 16,
+      diecisiete: 17, dieciocho: 18, diecinueve: 19, veintiuno: 21, veintiun: 21, veintiuna: 21,
+      veintidos: 22, veintitres: 23, veinticuatro: 24, veinticinco: 25, veintiseis: 26,
+      veintisiete: 27, veintiocho: 28, veintinueve: 29,
+    }, 1),
+    ...entradas({
+      diez: 10, veinte: 20, treinta: 30, cuarenta: 40, cincuenta: 50, sesenta: 60,
+      setenta: 70, ochenta: 80, noventa: 90,
+    }, 2),
+    ...entradas({
+      cien: 100, ciento: 100, doscientos: 200, doscientas: 200, trescientos: 300,
+      trescientas: 300, cuatrocientos: 400, cuatrocientas: 400, quinientos: 500,
+      quinientas: 500, seiscientos: 600, seiscientas: 600, setecientos: 700,
+      setecientas: 700, ochocientos: 800, ochocientas: 800, novecientos: 900, novecientas: 900,
+    }, 3),
+  ]);
+  const MAGNITUDES = new Map([['mil', 1000], ['millon', 1000000], ['millones', 1000000]]);
+  const MULETILLAS = new Set(['eh', 'ehh', 'em', 'mm', 'mmm', 'este', 'ah']); // no cortan un número a medias
+  const esNumeral = (token) => /^\d+$/.test(token);
+
+  /** Tramos consecutivos de palabras que forman números ("treinta y cinco millones ..."). */
+  function corridas(texto) {
+    const salida = [];
+    let actual = [];
+    const cerrar = () => {
+      while (actual.length && actual[actual.length - 1] === 'y') actual.pop(); // un "y" suelto al final no es del número
+      if (actual.length) salida.push(actual);
+      actual = [];
+    };
+    for (const token of normalizar(texto).split(' ').filter(Boolean)) {
+      if (MULETILLAS.has(token)) continue;
+      if (esNumeral(token) || PALABRAS_NUM.has(token) || MAGNITUDES.has(token) || (token === 'y' && actual.length)) {
+        actual.push(token);
+      } else {
+        cerrar();
+      }
+    }
+    cerrar();
+    return salida;
+  }
 
   /**
-   * Busca una secuencia de dígitos dicha de corrido: "30123456", "30.123.456",
-   * "30 123 456" o "tres cero uno dos tres cuatro cinco seis".
-   * Devuelve la primera secuencia cuyo largo esté en `largos`, o null.
+   * Parte una corrida en grupos: 'treinta y cinco' (+ 'millones'), '517' (+ 'mil'), 'tres'...
+   * Cada grupo tiene { valor, digitos, numeral, magnitud, rango }.
+   */
+  function armarGrupos(corrida) {
+    const lista = [];
+    let actual = null;
+    for (const token of corrida) {
+      if (token === 'y') continue;
+      if (esNumeral(token)) {
+        if (actual) { lista.push(actual); actual = null; }
+        lista.push({ valor: Number(token), digitos: token, numeral: true, magnitud: null, rango: 0 });
+      } else if (MAGNITUDES.has(token)) {
+        const magnitud = MAGNITUDES.get(token);
+        if (actual) {
+          actual.magnitud = magnitud;
+          lista.push(actual);
+          actual = null;
+        } else if (lista.length && lista[lista.length - 1].magnitud === null) {
+          lista[lista.length - 1].magnitud = magnitud; // "35 millones": el 35 ya estaba cerrado
+        } else {
+          lista.push({ valor: 1, digitos: '1', numeral: false, magnitud, rango: 0 }); // "mil doscientos": el 1 va implícito
+        }
+      } else {
+        const [valor, rango] = PALABRAS_NUM.get(token);
+        if (actual && rango < actual.rango && !(actual.rango === 2 && valor >= 10)) {
+          actual.valor += valor; // "quinientos" + "diez" + "y siete" = 517
+          actual.digitos = String(actual.valor);
+          actual.rango = rango;
+        } else {
+          if (actual) lista.push(actual);
+          actual = { valor, digitos: String(valor), numeral: false, magnitud: null, rango };
+        }
+      }
+    }
+    if (actual) lista.push(actual);
+    return lista;
+  }
+
+  /** ¿Se puede leer como un solo número, con las magnitudes en orden (millones, mil, resto)? */
+  function estructuraValida(grupos) {
+    let previo = null;
+    for (const g of grupos) {
+      const efectiva = g.magnitud || 1;
+      if (g.valor >= 1000 || (previo !== null && efectiva >= previo)) return false;
+      previo = efectiva;
+    }
+    return true;
+  }
+
+  /** Lecturas posibles de una corrida, de la más a la menos estricta. */
+  function candidatos(grupos) {
+    if (!grupos.length) return [];
+    const lista = [];
+    if (grupos.some((g) => !g.numeral || g.magnitud) && estructuraValida(grupos)) {
+      // Número completo en palabras: "treinta y cinco millones quinientos diecisiete mil ..."
+      lista.push(String(grupos.reduce((suma, g) => suma + g.valor * (g.magnitud || 1), 0)));
+    }
+    // Grupos o dígitos sueltos, uno detrás de otro: "35 517 366", "veinticinco ochenta",
+    // "tres cero uno ...", o un número al que se le olvidó decir "mil".
+    lista.push(grupos.map((g) => g.digitos).join(''));
+    return lista;
+  }
+
+  /**
+   * Busca un número dicho de cualquiera de estas formas y lo devuelve como cifras:
+   *   "30123456", "30.123.456", "30 123 456", "tres cero uno dos tres cuatro cinco seis",
+   *   "treinta millones ciento veintitrés mil cuatrocientos cincuenta y seis",
+   *   "treinta y cinco, quinientos diecisiete, trescientos sesenta y seis" (por grupos),
+   *   "mil doscientos treinta y cuatro" o "veinticinco ochenta" (claves de cuatro cifras).
+   * Devuelve la primera lectura cuyo largo esté en `largos`, o null.
    */
   function extraerNumero(texto, largos) {
-    let corrida = [];
-    const tokens = normalizar(texto).split(' ').filter(Boolean).concat(['']); // '' fuerza el cierre
-    for (const token of tokens) {
-      if (/^\d+$/.test(token)) {
-        corrida.push(token);
-      } else if (Object.prototype.hasOwnProperty.call(DIGITOS_PALABRA, token)) {
-        corrida.push(DIGITOS_PALABRA[token]);
-      } else {
-        const s = corrida.join('');
-        if (largos.includes(s.length)) return s;
-        corrida = [];
+    for (const corrida of corridas(texto)) {
+      for (const candidato of candidatos(armarGrupos(corrida))) {
+        if (largos.includes(candidato.length)) return candidato;
       }
     }
     return null;
+  }
+
+  /**
+   * Para la pantalla: ¿la persona sigue dictando un número?
+   * Devuelve { valor, hayNumeros, incompleto, conPalabras }:
+   *   hayNumeros  hay palabras o cifras de número en lo dicho hasta ahora
+   *   incompleto  todavía no alcanza para un número válido, o termina en "mil"/"millones"
+   *   conPalabras el número vino dicho en palabras (conviene esperar más antes de darlo por terminado)
+   */
+  function analizarNumero(texto, largos) {
+    const tramos = corridas(texto);
+    if (!tramos.length) return { valor: null, hayNumeros: false, incompleto: false, conPalabras: false };
+    let valor = null;
+    let conPalabras = false;
+    for (const tramo of tramos) {
+      const grupos = armarGrupos(tramo);
+      const hallado = candidatos(grupos).find((c) => largos.includes(c.length));
+      if (hallado !== undefined) {
+        valor = hallado;
+        conPalabras = grupos.some((g) => !g.numeral);
+        break;
+      }
+    }
+    const tokens = normalizar(texto).split(' ').filter(Boolean);
+    const incompleto = valor === null || MAGNITUDES.has(tokens[tokens.length - 1]);
+    return { valor, hayNumeros: true, incompleto, conPalabras };
   }
 
   const UNIDADES = ['cero', 'uno', 'dos', 'tres', 'cuatro', 'cinco', 'seis', 'siete', 'ocho',
@@ -283,7 +412,7 @@ const Cerebro = (() => {
       return this._decir(
         `${saludo}, te comunicaste con ${NOMBRE_BANCO}. Soy ${NOMBRE_BOT}, tu asistente virtual. `
         + 'Para ayudarte, primero necesito identificarte. '
-        + 'Decime tu número de documento, dígito por dígito.');
+        + 'Decime tu número de documento. Podés decirlo dígito por dígito o de corrido.');
     }
 
     /** Llamar cuando el cliente no dijo nada o no se entendió el audio. */
@@ -322,7 +451,7 @@ const Cerebro = (() => {
     _pasoDni(t) {
       const dni = extraerNumero(t, [7, 8]);
       if (dni === null) {
-        return this._falloIdentificacion('No llegué a entender el número. Decime tu documento, dígito por dígito.');
+        return this._falloIdentificacion('No llegué a entender el número. Decime tu documento otra vez, sin apuro.');
       }
       this._dniPendiente = dni;
       this.estado = Estado.ESPERANDO_PIN;
@@ -333,7 +462,7 @@ const Cerebro = (() => {
       const pin = extraerNumero(t, [4]);
       if (pin === null) {
         return this._falloIdentificacion(
-          'No llegué a entender la clave. Decime los cuatro dígitos, uno por uno.', false);
+          'No llegué a entender la clave. Decime los cuatro dígitos otra vez, sin apuro.', false);
       }
       const cliente = this.clientes[this._dniPendiente || ''];
       if (cliente && igualesSeguro(cliente.pin, pin)) {
@@ -346,7 +475,7 @@ const Cerebro = (() => {
       }
       // No se revela si falló el documento o la clave.
       return this._falloIdentificacion(
-        'No pude validar tus datos. Probemos de nuevo. Decime tu número de documento, dígito por dígito.');
+        'No pude validar tus datos. Probemos de nuevo. Decime tu número de documento.');
     }
 
     _falloIdentificacion(mensaje, volverADni = true) {
@@ -513,7 +642,7 @@ const Cerebro = (() => {
 
   return {
     NOMBRE_BANCO, NOMBRE_BOT, Estado, CLIENTES_DEMO, Bot, crearBot, cargarClientes,
-    hoyUTC, fechaISO, normalizar, extraerNumero, numeroALetras, montoAVoz, fechaAVoz,
+    hoyUTC, fechaISO, normalizar, extraerNumero, analizarNumero, numeroALetras, montoAVoz, fechaAVoz,
     detectarIntenciones,
   };
 })();

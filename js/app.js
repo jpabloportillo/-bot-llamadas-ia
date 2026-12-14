@@ -12,16 +12,20 @@
     parcial: $('parcial'), conversacion: document.querySelector('.conversacion'),
     form: $('form-texto'), texto: $('texto'), aviso: $('aviso'),
     modoVoz: $('modo-voz'), modoTexto: $('modo-texto'), sonido: $('chk-sonido'), selVoz: $('sel-voz'),
-    clientes: $('clientes'), frases: $('frases'),
+    clientes: $('clientes'), frases: $('frases'), hablar: $('btn-hablar'), toque: $('chk-toque'),
   };
 
   const Reconocimiento = window.SpeechRecognition || window.webkitSpeechRecognition;
+  const ES_ANDROID = /Android/i.test(navigator.userAgent);
+  const ES_CELULAR = /Android|iPhone|iPad|iPod|Mobile/i.test(navigator.userAgent);
   const HAY_VOZ_SALIDA = 'speechSynthesis' in window && 'SpeechSynthesisUtterance' in window;
 
   let bot = null;
   let llamadaId = 0;
   let enLlamada = false;
   let modoVoz = Boolean(Reconocimiento);
+  let modoToque = ES_CELULAR; // el micrófono se abre al tocar el botón (los celulares lo exigen)
+  let estadoBoton = 'espera';
   let esperando = null;      // { token, resolver } mientras el bot espera algo del cliente
   let reconocedor = null;    // reconocimiento de voz en curso
   let colaTexto = [];        // mensajes escritos mientras Sofía hablaba
@@ -93,6 +97,18 @@
     el.llamar.classList.toggle('colgar', enLlamada);
     el.llamar.classList.toggle('primario', !enLlamada);
     actualizarCampo();
+    botonHablar(estadoBoton);
+  }
+
+  /** Botón grande «Tocá para hablar»: 'listo', 'escuchando' o 'espera' (Sofía habla). */
+  function botonHablar(modo) {
+    estadoBoton = modo;
+    const visible = enLlamada && modoVoz && Boolean(Reconocimiento) && modoToque;
+    el.hablar.hidden = !visible;
+    el.hablar.dataset.modo = modo;
+    el.hablar.disabled = modo === 'espera';
+    el.hablar.textContent = modo === 'escuchando' ? 'Terminé de hablar'
+      : modo === 'espera' ? 'Sofía está hablando…' : 'Tocá para hablar';
   }
 
   // ------------------------------------------------------------------ voz del bot
@@ -168,40 +184,80 @@
   }
 
   // ------------------------------------------------------------------ oído del bot
-  function escucharUnaVez() {
+  /** Arma lo dicho a partir de la lista de resultados. En Android cada resultado suele repetir el anterior. */
+  function unirResultados(resultados) {
+    const partes = [];
+    for (let i = 0; i < resultados.length; i += 1) {
+      const t = resultados[i][0].transcript.trim();
+      if (!t) continue;
+      const previo = partes[partes.length - 1];
+      if (ES_ANDROID && previo !== undefined && C.normalizar(t).startsWith(C.normalizar(previo))) {
+        partes[partes.length - 1] = t;
+      } else {
+        partes.push(t);
+      }
+    }
+    return partes.join(' ');
+  }
+
+  /** Qué cantidad de cifras espera el bot ahora, o null si no espera un número. */
+  function largosPedidos() {
+    if (!bot) return null;
+    if (bot.estado === C.Estado.ESPERANDO_DNI) return [7, 8];
+    if (bot.estado === C.Estado.ESPERANDO_PIN) return [4];
+    return null;
+  }
+
+  /**
+   * Abre el micrófono una vez. Si se espera un número, sigue escuchando mientras la persona lo dicta:
+   * corta recién tras una pausa (corta si ya está completo, larga si todavía falta).
+   * `previo` es lo que ya se dijo en rondas anteriores. Debe llamarse sin demora desde el toque.
+   */
+  function escucharVoz(largos, previo) {
     return new Promise((resolve) => {
-      let final = '';
-      let error = null;
       let rec;
       try {
         rec = new Reconocimiento();
       } catch (e) {
-        resolve({ texto: '', error: 'start-failed' });
+        resolve({ texto: previo, error: 'start-failed' });
         return;
       }
       reconocedor = rec;
       rec.lang = 'es-AR';
       rec.interimResults = true;
-      rec.continuous = false;
+      rec.continuous = Boolean(largos);
       rec.maxAlternatives = 1;
+      let texto = '';
+      let error = null;
+      let reloj = null;
+      let tope = null;
+      const total = () => `${previo} ${texto}`.trim();
+      const parar = () => { try { rec.stop(); } catch (e) { /* ya estaba detenido */ } };
+      const armarReloj = () => {
+        clearTimeout(reloj);
+        if (!largos || !total()) return;
+        const a = C.analizarNumero(total(), largos);
+        const espera = !a.hayNumeros ? 1500 : a.incompleto ? 4000 : a.conPalabras ? 2200 : 1200;
+        reloj = setTimeout(parar, espera);
+      };
       rec.onresult = (e) => {
-        let parcial = '';
-        for (let i = e.resultIndex; i < e.results.length; i += 1) {
-          const r = e.results[i];
-          if (r.isFinal) final += r[0].transcript; else parcial += r[0].transcript;
-        }
-        mostrarParcial((final + parcial).trim());
+        texto = unirResultados(e.results);
+        mostrarParcial(total());
+        armarReloj();
       };
       rec.onerror = (e) => { error = e.error; };
       rec.onend = () => {
+        clearTimeout(reloj);
+        clearTimeout(tope);
         if (reconocedor === rec) reconocedor = null;
         mostrarParcial('');
-        resolve({ texto: final.trim(), error });
+        resolve({ texto: total(), error });
       };
       try {
         rec.start();
+        if (largos) tope = setTimeout(parar, 25000);
       } catch (e) {
-        resolve({ texto: '', error: 'start-failed' });
+        resolve({ texto: previo, error: 'start-failed' });
       }
     });
   }
@@ -217,17 +273,50 @@
     return new Promise((resolve) => {
       if (colaTexto.length) { resolve({ texto: colaTexto.shift(), error: null }); return; }
       const token = {};
+      const vigente = () => Boolean(esperando) && esperando.token === token;
       esperando = {
         token,
+        tocar: null,
         resolver: (valor) => {
-          if (esperando && esperando.token === token) { esperando = null; resolve(valor); }
+          if (vigente()) { esperando = null; resolve(valor); }
         },
       };
-      if (modoVoz && Reconocimiento) {
-        setEstado('escuchando', 'Te escucho');
-        escucharUnaVez().then((res) => { if (esperando && esperando.token === token) esperando.resolver(res); });
-      } else {
+      if (!(modoVoz && Reconocimiento)) {
         setEstado('escuchando', 'Esperando tu mensaje');
+        return;
+      }
+
+      const largos = largosPedidos();
+      let acumulado = '';
+      let rondas = 0;
+      const ronda = () => {
+        rondas += 1;
+        botonHablar('escuchando');
+        setEstado('escuchando', acumulado ? 'Te escucho, seguí con el número' : 'Te escucho');
+        escucharVoz(largos, acumulado).then((res) => {
+          if (!vigente()) return;
+          acumulado = res.texto;
+          const a = largos && acumulado ? C.analizarNumero(acumulado, largos) : null;
+          const sigueDictando = a && a.hayNumeros && a.incompleto && rondas < 4
+            && (!res.error || res.error === 'no-speech');
+          if (!sigueDictando) { esperando.resolver({ texto: acumulado, error: res.error }); return; }
+          if (modoToque) {
+            botonHablar('listo');
+            setEstado('escuchando', 'Tocá el botón y seguí con el número');
+            esperando.tocar = ronda;
+          } else {
+            setTimeout(() => { if (vigente()) ronda(); }, 300);
+          }
+        });
+      };
+
+      if (modoToque) {
+        botonHablar('listo');
+        setEstado('escuchando', 'Tocá el botón y hablá');
+        esperando.tocar = ronda;
+      } else {
+        setEstado('escuchando', 'Te escucho');
+        setTimeout(() => { if (vigente()) ronda(); }, 300); // un respiro después de que Sofía termina
       }
     });
   }
@@ -237,6 +326,7 @@
     agregar('bot', respuesta.texto);
     actualizarCampo();
     setEstado('hablando', 'Sofía está hablando');
+    botonHablar('espera');
     await hablar(respuesta.texto);
   }
 
@@ -244,6 +334,14 @@
     modoVoz = false;
     el.modoTexto.checked = true;
     mostrarAviso(motivo);
+    botonHablar(estadoBoton);
+  }
+
+  function activarToque(aviso) {
+    modoToque = true;
+    el.toque.checked = true;
+    mostrarAviso(aviso || '');
+    botonHablar(estadoBoton);
   }
 
   async function llamar() {
@@ -260,6 +358,7 @@
     agregar('bot', r.texto);
     actualizarCampo();
     setEstado('hablando', 'Sofía está hablando');
+    botonHablar('espera');
     await hablar(r.texto);
 
     while (enLlamada && id === llamadaId && !r.fin) {
@@ -269,16 +368,21 @@
 
       if (!entrada.texto) {
         if (entrada.error === 'aborted') { await pausa(150); continue; }
+        const detalle = entrada.error ? ` (detalle: ${entrada.error})` : '';
         if (entrada.error === 'not-allowed' || entrada.error === 'service-not-allowed') {
-          pasarATexto('El navegador no dio acceso al micrófono, así que seguimos por escrito. Si querés hablar, permití el micrófono para esta página y elegí «Hablando».');
+          if (!modoToque) {
+            activarToque(`El navegador no dejó abrir el micrófono solo (algunos celulares lo exigen). Tocá el botón «Tocá para hablar» cada vez que quieras responder.${detalle}`);
+          } else {
+            pasarATexto(`El navegador no dio acceso al micrófono, así que seguimos por escrito. Si querés hablar, permití el micrófono para esta página (candado de la barra de direcciones) y elegí «Hablando».${detalle}`);
+          }
           continue;
         }
         if (entrada.error === 'audio-capture') {
-          pasarATexto('No encontré un micrófono conectado. Seguí escribiendo.');
+          pasarATexto(`No encontré un micrófono disponible. Seguí escribiendo.${detalle}`);
           continue;
         }
         if (entrada.error === 'network') {
-          pasarATexto('El reconocimiento de voz necesita conexión a internet. Seguí escribiendo.');
+          pasarATexto(`El reconocimiento de voz necesita conexión a internet. Seguí escribiendo.${detalle}`);
           continue;
         }
         if (entrada.error === 'start-failed') {
@@ -297,6 +401,7 @@
 
     if (id !== llamadaId) return;
     enLlamada = false;
+    botonHablar('espera');
     if (r.transferir) {
       setEstado('transferida', 'Transferida a un operador (simulado)');
       agregar('sistema', 'La llamada se transfiere a un operador humano (simulado).', 'alerta');
@@ -318,6 +423,7 @@
     mostrarParcial('');
     setEstado('libre', 'Sin llamada');
     agregar('sistema', 'Colgaste la llamada.');
+    botonHablar('espera');
     actualizarBoton();
   }
 
@@ -350,6 +456,28 @@
     if (boton) enviarTexto(boton.dataset.frase);
   });
 
+  el.hablar.addEventListener('click', () => {
+    if (el.hablar.dataset.modo === 'escuchando') {
+      if (reconocedor) { try { reconocedor.stop(); } catch (e) { /* ya estaba detenido */ } }
+      return;
+    }
+    if (el.hablar.dataset.modo === 'listo' && esperando && esperando.tocar) {
+      const empezar = esperando.tocar;
+      esperando.tocar = null;
+      empezar(); // dentro del toque: el navegador deja abrir el micrófono
+    }
+  });
+
+  el.toque.addEventListener('change', () => {
+    modoToque = el.toque.checked;
+    mostrarAviso('');
+    botonHablar(estadoBoton);
+    if (enLlamada && esperando && modoVoz) {
+      cortarEscucha();
+      esperando.resolver({ texto: '', error: 'aborted' });
+    }
+  });
+
   el.sonido.addEventListener('change', () => {
     if (el.sonido.checked) { vozFalla = false; mostrarAviso(''); } else { callarBot(); }
   });
@@ -358,6 +486,7 @@
     if (voz && !Reconocimiento) return;
     modoVoz = voz;
     mostrarAviso('');
+    botonHablar(estadoBoton);
     if (enLlamada && esperando) {
       cortarEscucha();
       esperando.resolver({ texto: '', error: 'aborted' });
@@ -397,9 +526,11 @@
 
   function iniciar() {
     dibujarClientes();
+    el.toque.checked = modoToque;
     if (Reconocimiento) {
       el.modoVoz.checked = true;
     } else {
+      el.toque.disabled = true;
       el.modoVoz.disabled = true;
       el.modoTexto.checked = true;
       mostrarAviso('Este navegador no tiene reconocimiento de voz. Probá con Chrome o Edge para hablarle a Sofía; mientras tanto podés escribirle.');
