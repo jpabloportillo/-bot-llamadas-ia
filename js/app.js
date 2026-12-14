@@ -200,6 +200,24 @@
     return partes.join(' ');
   }
 
+  /**
+   * Elige qué texto quedarse de la lista de resultados. Algunos navegadores (Chrome de Android) repiten
+   * lo dicho en formatos distintos («treinta millones» y después «30.123.456»): si la lectura unida no
+   * da un número válido, se prueba con cada resultado por separado, del último al primero.
+   */
+  function elegirTexto(resultados, previo, largos) {
+    const unido = unirResultados(resultados);
+    if (!largos) return unido;
+    const sirve = (t) => Boolean(t) && C.analizarNumero(`${previo} ${t}`.trim(), largos).valor !== null;
+    if (sirve(unido)) return unido;
+    const sueltos = [];
+    for (let i = resultados.length - 1; i >= 0; i -= 1) sueltos.push(resultados[i][0].transcript.trim());
+    const bueno = sueltos.find(sirve);
+    if (bueno) return bueno;
+    const solo = sueltos.find((t) => t && C.analizarNumero(t, largos).valor !== null);
+    return solo || unido;
+  }
+
   /** Qué cantidad de cifras espera el bot ahora, o null si no espera un número. */
   function largosPedidos() {
     if (!bot) return null;
@@ -231,7 +249,11 @@
       let error = null;
       let reloj = null;
       let tope = null;
-      const total = () => `${previo} ${texto}`.trim();
+      const total = () => {
+        const unido = `${previo} ${texto}`.trim();
+        if (!largos || !texto || C.analizarNumero(unido, largos).valor !== null) return unido;
+        return C.analizarNumero(texto, largos).valor !== null ? texto : unido; // lo nuevo solo, si lo anterior estorba
+      };
       const parar = () => { try { rec.stop(); } catch (e) { /* ya estaba detenido */ } };
       const armarReloj = () => {
         clearTimeout(reloj);
@@ -241,7 +263,7 @@
         reloj = setTimeout(parar, espera);
       };
       rec.onresult = (e) => {
-        texto = unirResultados(e.results);
+        texto = elegirTexto(e.results, previo, largos);
         mostrarParcial(total());
         armarReloj();
       };
@@ -299,7 +321,7 @@
           const a = largos && acumulado ? C.analizarNumero(acumulado, largos) : null;
           const sigueDictando = a && a.hayNumeros && a.incompleto && rondas < 4
             && (!res.error || res.error === 'no-speech');
-          if (!sigueDictando) { esperando.resolver({ texto: acumulado, error: res.error }); return; }
+          if (!sigueDictando || esperando.manual) { esperando.resolver({ texto: acumulado, error: res.error }); return; }
           if (modoToque) {
             botonHablar('listo');
             setEstado('escuchando', 'Tocá el botón y seguí con el número');
@@ -458,6 +480,7 @@
 
   el.hablar.addEventListener('click', () => {
     if (el.hablar.dataset.modo === 'escuchando') {
+      if (esperando) esperando.manual = true; // la persona dijo que terminó: no pedir más
       if (reconocedor) { try { reconocedor.stop(); } catch (e) { /* ya estaba detenido */ } }
       return;
     }
